@@ -1,12 +1,12 @@
 /* ================== ХРАНИЛИЩЕ ==================
-   Сейчас данные живут в LocalStorage, но структура готова
-   к переезду на сервер: достаточно заменить функции load()/save()
-   на запросы к API — остальной код трогать не нужно. */
+   Локальная копия — в LocalStorage (надёжно, работает офлайн).
+   Общая копия — в облаке через js/cloud.js: сайты, добавленные
+   на одном устройстве, появляются на всех остальных. */
 const LS_KEY = 'qwaak:v1';
 const DEFAULTS = {
   sites: [],            // [{id, title, url, desc, category, createdAt, updatedAt}]
   favorites: [],        // [id]
-  settings: { theme:'light', glass:true, glassLevel:12, snow:true, anims:true, sort:'new' }
+  settings: { theme:'light', glass:true, glassLevel:6, snow:true, anims:true, sort:'new' }
 };
 function loadState(){
   try{
@@ -19,13 +19,68 @@ function loadState(){
 function saveState(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(state)); }catch(e){} }
 let state = loadState();
 
-/* ================== КАТЕГОРИИ СПРАВОЧНИК ================== */
+/* ================== СИНХРОНИЗАЦИЯ ================== */
+let syncTimer = null;
+function setCloudStatus(text, cls){
+  const el = $('#cloudStatus');
+  if(!el) return;
+  el.textContent = text;
+  el.className = 'cloud-status' + (cls ? ' ' + cls : '');
+}
+async function syncNow(silent){
+  if(!cloudConnected()){
+    setCloudStatus('Не подключено — каталог пока только в этом браузере');
+    return;
+  }
+  try{
+    const remote = await cloudFetch();
+    const before = JSON.stringify(state.sites);
+    if(remote) state.sites = mergeCatalog(state.sites, remote.sites);
+    saveState();
+    try{
+      await cloudPush(state.sites);
+      const t = new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+      setCloudStatus('Синхронизировано в ' + t, 'ok');
+    }catch(e){
+      setCloudStatus('Облако прочитано, но записать не удалось: ' + e.message, 'err');
+    }
+    if(JSON.stringify(state.sites) !== before){
+      renderAll();
+      if(!silent) toast('Каталог обновлён из облака');
+    }
+  }catch(e){
+    setCloudStatus('Ошибка синхронизации: ' + e.message, 'err');
+  }
+}
+function scheduleSync(){
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => syncNow(true), 1200);
+}
+async function connectCloudAuto(){
+  try{
+    const id = await cloudCreate(state.sites);
+    cloudSetId(id);
+    $('#cloudIdInput').value = id;
+    updateCloudUI();
+    toast('Облачное хранилище подключено');
+    await syncNow(true);
+  }catch(e){
+    setCloudStatus('Автосоздание не удалось — подключите ID вручную ниже', 'err');
+  }
+}
+function updateCloudUI(){
+  const connected = cloudConnected();
+  $('#cloudIdInput').value = cloudGetId() || '';
+  if(!connected) setCloudStatus('Не подключено — каталог пока только в этом браузере');
+}
+
+/* ================== КАТЕГОРИИ (справочник) ================== */
 const CATEGORIES = ['Игры','Инструменты','Образование','Блог','Портфолио','Магазин','Развлечения','Другое'];
 
 /* ================== УТИЛИТЫ ================== */
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
-const esc = s => String(s??'').replace(/[&<>"]{1}/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s??'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,8);
 function normalizeUrl(raw){
   let v = (raw||'').trim();
@@ -38,10 +93,17 @@ function hostOf(url){ try{ return new URL(url).hostname.replace(/^www\./,''); }c
 function fmtDate(ts){
   return new Date(ts).toLocaleDateString('ru-RU',{ day:'numeric', month:'long', year:'numeric' });
 }
+function plural(n, a, b, c){
+  const m = n % 100, d = n % 10;
+  if(m >= 11 && m <= 14) return c;
+  if(d === 1) return a;
+  if(d >= 2 && d <= 4) return b;
+  return c;
+}
 function toast(msg){
   $('#toastText').textContent = msg;
   const t = $('#toast'); t.classList.add('show');
-  clearTimeout(toast._t); toast._t = setTimeout(()=>t.classList.remove('show'), 2600);
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
 /* ================== НАВИГАЦИЯ ================== */
@@ -64,7 +126,7 @@ document.addEventListener('click', e => {
 });
 
 /* ================== КАРТОЧКИ ================== */
-function cardHTML(site, opts){
+function cardHTML(site){
   const host = hostOf(site.url);
   const fav = state.favorites.includes(site.id);
   const monogram = esc((site.title || host).trim().charAt(0).toUpperCase() || '?');
@@ -88,6 +150,7 @@ function cardHTML(site, opts){
     </div>
   </article>`;
 }
+
 /* ================== ОТРИСОВКА ================== */
 function sortSites(list){
   const s = state.settings.sort;
@@ -103,7 +166,7 @@ function emptyHTML(icon, title, text, withBtn){
     ${withBtn ? `<button class="btn-primary" data-nav="add"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Опубликовать первый сайт</button>` : ''}
   </div>`;
 }
-const E_ICON_SITE = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>';
+const E_ICON_SITE = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>';
 const E_ICON_FAV = '<svg viewBox="0 0 24 24"><path d="M12 2.6l2.9 5.9 6.5.9-4.7 4.6 1.1 6.4L12 17.4l-5.8 3 1.1-6.4L2.6 9.4l6.5-.9z"/></svg>';
 const E_ICON_SEARCH = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>';
 
@@ -139,7 +202,7 @@ function renderFavorites(){
 function renderCategories(){
   const counts = {};
   state.sites.forEach(s => { const c = (s.category||'').trim(); if(c) counts[c] = (counts[c]||0)+1; });
-  const cats = Object.keys(counts).sort((a,b)=>a.localeCompare(b,'ru'));
+  const cats = Object.keys(counts).sort((a,b) => a.localeCompare(b,'ru'));
   let html = `<button class="chip ${activeCat===''?'active':''}" data-cat="">Все <b>${state.sites.length}</b></button>`;
   for(const c of cats) html += `<button class="chip ${activeCat===c?'active':''}" data-cat="${esc(c)}">${esc(c)} <b>${counts[c]}</b></button>`;
   $('#catChips').innerHTML = html;
@@ -171,7 +234,7 @@ function renderDetail(id){
       <div style="min-width:0;flex:1">
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
           <div class="detail-title">${esc(site.title)}</div>
-          ${cat ? `<span class="cat-badge">${esc(cat)}</span>` : `<span class="cat-badge none">Без категории</span>`}
+          ${cat ? `<span class="cat-badge">${esc(cat)}</span>` : `<span class="cat-badge">Без категории</span>`}
         </div>
         <div class="detail-url">${esc(site.url)}</div>
       </div>
@@ -191,7 +254,6 @@ function renderDetail(id){
     </div>
   </div>`;
 }
-function plural(n, a, b, c){ const m = n % 100, d = n % 10; if(m >= 11 && m <= 14) return c; if(d === 1) return a; if(d >= 2 && d <= 4) return b; return c; }
 function renderAll(){
   renderMain(); renderCatalog(); renderCategories(); renderMine(); renderFavorites();
   if(currentSection === 'detail' && detailId) renderDetail(detailId);
@@ -201,6 +263,7 @@ function renderAll(){
 /* ================== ПУБЛИКАЦИЯ / РЕДАКТИРОВАНИЕ ================== */
 let editingId = null;
 let detailId = null;
+let activeCat = '';
 function preparePublish(site){
   editingId = site ? site.id : null;
   $('#publishTitle').innerHTML = site ? 'Редактировать <em>сайт</em>' : 'Опубликовать <em>новый сайт</em>';
@@ -214,7 +277,7 @@ function preparePublish(site){
   $('#inCat').value = site ? (site.category||'') : '';
   $('#fTitle').classList.remove('invalid'); $('#fUrl').classList.remove('invalid');
 }
-$('#siteForm').addEventListener('submit', e => {
+$('#siteForm').addEventListener('submit', async e => {
   e.preventDefault();
   const title = $('#inTitle').value.trim();
   const url = normalizeUrl($('#inUrl').value);
@@ -234,6 +297,7 @@ $('#siteForm').addEventListener('submit', e => {
       const savedId = editingId;
       editingId = null;
       renderAll();
+      if(cloudConnected()) scheduleSync(); else connectCloudAuto();
       renderDetail(savedId);
       goTo('detail');
       return;
@@ -244,10 +308,12 @@ $('#siteForm').addEventListener('submit', e => {
   toast('Сайт опубликован');
   preparePublish(null);
   renderAll();
+  if(cloudConnected()) scheduleSync(); else connectCloudAuto();
   goTo('catalog');
 });
 $('#publishReset').addEventListener('click', () => { preparePublish(null); toast('Форма очищена'); });
-$('#inUrl').addEventListener('input', ()=>$('#fUrl').classList.remove('invalid'));
+$('#inUrl').addEventListener('input', () => $('#fUrl').classList.remove('invalid'));
+
 /* ================== ДЕЙСТВИЯ НА КАРТОЧКАХ ================== */
 document.addEventListener('click', e => {
   const btn = e.target.closest('[data-act]');
@@ -270,6 +336,7 @@ document.addEventListener('click', e => {
       const wasDetail = detailId === site.id;
       if(wasDetail) detailId = null;
       renderAll(); toast('Сайт удалён');
+      if(cloudConnected()) scheduleSync();
       if(wasDetail) goTo('catalog');
     });
   }
@@ -302,7 +369,6 @@ $$('.sort button').forEach(b => b.addEventListener('click', () => {
 }));
 
 /* ================== КАТЕГОРИИ ================== */
-let activeCat = '';
 document.addEventListener('click', e => {
   const chip = e.target.closest('[data-cat]');
   if(!chip) return;
@@ -310,22 +376,22 @@ document.addEventListener('click', e => {
   renderCategories();
 });
 (function fillCatSelect(){
-  $('#inCat').innerHTML = '<option value="">Без категории</option>' + CATEGORIES.map(c=>`<option value="${c}">${c}</option>`).join('');
+  $('#inCat').innerHTML = '<option value="">Без категории</option>' + CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
 })();
 
 /* ================== НАСТРОЙКИ ================== */
-const GLASS_STEPS = Array.from({length:21},(_,i)=>i*5); // 0%, 5%, 10% … 100%
+const GLASS_STEPS = Array.from({length:21}, (_,i) => i*5); // 0%, 5%, 10% … 100%
 function applySettings(){
   const st = state.settings;
   document.documentElement.dataset.theme = st.theme;
   document.documentElement.classList.toggle('no-anim', !st.anims);
   const lvl = st.glass ? GLASS_STEPS[st.glassLevel] : 0;
   const r = document.documentElement.style;
-  r.setProperty('--glass-blur', (lvl/100*20).toFixed(1) + 'px');
-  r.setProperty('--glass-alpha', (1 - lvl/100*.55).toFixed(3));
-  r.setProperty('--glass-sat', lvl === 0 ? '1' : (1 + lvl/100*.6).toFixed(2));
-  if(lvl === 0){ r.setProperty('--glass-bg', 'var(--panel)'); }
-  else { r.removeProperty('--glass-bg'); }
+  r.setProperty('--glass-blur', (lvl/100*16).toFixed(1) + 'px');
+  r.setProperty('--glass-alpha', (1 - lvl/100*.5).toFixed(3));
+  r.setProperty('--glass-sat', lvl === 0 ? '1' : (1 + lvl/100*.5).toFixed(2));
+  if(lvl === 0){ r.setProperty('--glass-bg', 'var(--panel)'); r.setProperty('--glass-border', 'var(--line)'); }
+  else { r.removeProperty('--glass-bg'); r.removeProperty('--glass-border'); }
   $('#glassLevelLabel').textContent = lvl + '%';
   $('#glassSlider').value = st.glassLevel;
   $('#glassSlider').style.setProperty('--fill', (st.glassLevel/(GLASS_STEPS.length-1)*100) + '%');
@@ -348,8 +414,10 @@ $('#animSwitch').addEventListener('click', () => { state.settings.anims = !state
 $('#themeLight').addEventListener('click', () => { state.settings.theme = 'light'; applySettings(); saveState(); });
 $('#themeDark').addEventListener('click', () => { state.settings.theme = 'dark'; applySettings(); saveState(); });
 $('#clearAllBtn').addEventListener('click', () => {
-  askConfirm('Очистить каталог?', 'Все добавленные сайты будут удалены. Это действие нельзя отменить.', () => {
-    state.sites = []; state.favorites = []; activeCat = ''; renderAll(); toast('Каталог очищен');
+  askConfirm('Очистить каталог?', 'Все добавленные сайты будут удалены и на этом устройстве, и в облаке. Действие нельзя отменить.', () => {
+    state.sites = []; activeCat = ''; renderAll();
+    if(cloudConnected()) scheduleSync();
+    toast('Каталог очищен');
   });
 });
 $('#resetSettingsBtn').addEventListener('click', () => {
@@ -357,7 +425,71 @@ $('#resetSettingsBtn').addEventListener('click', () => {
   activeCat = '';
   applySettings(); renderAll(); toast('Настройки сброшены');
 });
-$('#topAddBtn').addEventListener('click', () => goTo('add'));
+$('#topAddBtn').addEventListener('click', () => { preparePublish(null); goTo('add'); });
+
+/* ================== ОБЛАКО: КНОПКИ НАСТРОЕК ================== */
+$('#cloudCreate').addEventListener('click', async () => {
+  const btn = $('#cloudCreate');
+  btn.disabled = true;
+  setCloudStatus('Создаём хранилище…');
+  try{
+    const id = await cloudCreate(state.sites);
+    cloudSetId(id);
+    updateCloudUI();
+    toast('Хранилище создано');
+    await syncNow(true);
+  }catch(e){
+    setCloudStatus('Автосоздание заблокировано сервисом — создайте хранилище вручную (см. шаг 1 ниже)', 'err');
+  }
+  btn.disabled = false;
+});
+$('#cloudApply').addEventListener('click', () => {
+  const v = $('#cloudIdInput').value.trim();
+  if(!v || v.length < 8){ toast('Вставьте корректный ID хранилища'); return; }
+  cloudSetId(v);
+  updateCloudUI();
+  toast('Хранилище подключено');
+  syncNow(false);
+});
+$('#cloudRefresh').addEventListener('click', () => syncNow(false));
+$('#cloudDisconnect').addEventListener('click', () => {
+  askConfirm('Отключить облако?', 'Каталог останется в LocalStorage на всех устройствах, но перестанет обновляться из интернета.', () => {
+    cloudClear(); updateCloudUI(); toast('Облако отключено');
+  });
+});
+
+/* ================== РЕЗЕРВНАЯ КОПИЯ ================== */
+$('#dataOpen').addEventListener('click', () => {
+  $('#dataText').value = JSON.stringify({ sites: state.sites, favorites: state.favorites }, null, 2);
+  $('#dataOverlay').classList.add('open');
+});
+$('#dataCopy').addEventListener('click', async () => {
+  const text = $('#dataText').value;
+  try{
+    await navigator.clipboard.writeText(text);
+    toast('Скопировано в буфер обмена');
+  }catch(e){
+    $('#dataText').select();
+    document.execCommand('copy');
+    toast('Скопировано');
+  }
+});
+$('#dataApply').addEventListener('click', () => {
+  try{
+    const data = JSON.parse($('#dataText').value);
+    if(!data || !Array.isArray(data.sites)) throw new Error('не массив sites');
+    state.sites = data.sites;
+    if(Array.isArray(data.favorites)) state.favorites = data.favorites;
+    activeCat = '';
+    renderAll();
+    $('#dataOverlay').classList.remove('open');
+    toast('Каталог восстановлен из копии');
+    if(cloudConnected()) scheduleSync();
+  }catch(e){
+    toast('Не удалось прочитать данные: ' + e.message);
+  }
+});
+
 /* ================== СНЕГ ================== */
 const snowCanvas = $('#snow');
 let snowRAF = null;
@@ -367,18 +499,18 @@ function startSnow(){
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   function resize(){ snowCanvas.width = innerWidth*dpr; snowCanvas.height = innerHeight*dpr; ctx.setTransform(dpr,0,0,dpr,0,0); }
   resize();
-  const N = Math.min(140, Math.round(innerWidth/10));
+  const N = Math.min(120, Math.round(innerWidth/12));
   const flakes = Array.from({length:N}, () => ({
     x: Math.random()*innerWidth, y: Math.random()*innerHeight,
-    r: 0.9 + Math.random()*2.6, v: 0.35 + Math.random()*1.35,
-    drift: Math.random()*2*Math.PI, ds: 0.004 + Math.random()*0.02, o: 0.25 + Math.random()*0.55
+    r: 0.9 + Math.random()*2.4, v: 0.35 + Math.random()*1.3,
+    drift: Math.random()*2*Math.PI, ds: 0.004 + Math.random()*0.02, o: 0.2 + Math.random()*0.5
   }));
   const onResize = () => resize();
   window.addEventListener('resize', onResize);
   const isDark = () => document.documentElement.dataset.theme === 'dark';
   (function loop(){
     ctx.clearRect(0,0,innerWidth,innerHeight);
-    ctx.fillStyle = isDark() ? 'rgba(233,220,200,.9)' : 'rgba(255,255,255,.92)';
+    ctx.fillStyle = isDark() ? 'rgba(233,220,200,.85)' : 'rgba(255,255,255,.9)';
     for(const f of flakes){
       f.y += f.v; f.drift += f.ds; f.x += Math.sin(f.drift)*0.35;
       if(f.y > innerHeight + 6){ f.y = -6; f.x = Math.random()*innerWidth; }
@@ -413,3 +545,5 @@ function hydrateIcons(){
 /* ================== СТАРТ ================== */
 applySettings();
 renderAll();
+updateCloudUI();
+syncNow(true);
