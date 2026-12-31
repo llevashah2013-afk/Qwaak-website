@@ -74,13 +74,91 @@ function updateCloudUI(){
   if(!connected) setCloudStatus('Не подключено — каталог пока только в этом браузере');
 }
 
+/* ================== РЕЖИМ ВЛАДЕЛЬЦА ==================
+   Каталог открыт для просмотра всем, но публикация, редактирование
+   и удаление доступны только владельцу — по коду доступа.
+   В коде хранится SHA-256 кода, сам код нигде не сохраняется. */
+const OWNER_HASH = 'e4f84fc6a3d382d8b5494920545ae49a849583e8df05ee99b898655f5cbf0ba2';
+const OWNER_LS = 'qwaak:owner';
+let ownerGateCb = null;
+function ownerUnlocked(){ return localStorage.getItem(OWNER_LS) === '1'; }
+async function hashText(s){
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,'0')).join('');
+}
+function openOwnerGate(cb){
+  ownerGateCb = cb;
+  $('#ownerPass').value = '';
+  $('#ownerOverlay').classList.add('open');
+  setTimeout(() => $('#ownerPass').focus(), 60);
+}
+async function tryUnlock(){
+  const h = await hashText($('#ownerPass').value);
+  if(h === OWNER_HASH){
+    localStorage.setItem(OWNER_LS, '1');
+    $('#ownerOverlay').classList.remove('open');
+    updateOwnerUI();
+    renderAll();
+    toast('Режим владельца включён');
+    if(ownerGateCb){ const cb = ownerGateCb; ownerGateCb = null; cb(); }
+  } else {
+    toast('Неверный код доступа');
+  }
+}
+$('#ownerSubmit').addEventListener('click', tryUnlock);
+$('#ownerPass').addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); tryUnlock(); } });
+$('#ownerCancel').addEventListener('click', () => { $('#ownerOverlay').classList.remove('open'); ownerGateCb = null; });
+$('#ownerLogout').addEventListener('click', () => {
+  localStorage.removeItem(OWNER_LS);
+  updateOwnerUI();
+  renderAll();
+  toast('Режим владельца выключен');
+});
+function updateOwnerUI(){
+  const on = ownerUnlocked();
+  const el = $('#ownerState');
+  if(el) el.textContent = on ? 'Активен — вы можете публиковать и редактировать сайты' : 'Выключен — публикация и редактирование скрыты от посетителей';
+  $('#ownerLogout').textContent = on ? 'Выйти' : 'Уже выключено';
+}
+
 /* ================== КАТЕГОРИИ (справочник) ================== */
 const CATEGORIES = ['Игры','Инструменты','Образование','Блог','Портфолио','Магазин','Развлечения','Другое'];
+
+/* ================== СТАРТОВЫЙ КАТАЛОГ (сайты автора) ================== */
+const BUILTIN_SITES = [
+  { id:'builtin-saturn-explorer', title:'Saturn Explorer',
+    url:'https://llevashah2013-afk.github.io/Saturn-Explorer/',
+    desc:'Путешествие к Сатурну: 3D-модель планеты, спутники, кольца, космические миссии и викторина. Научные данные — из официальных источников NASA, ESA и МАС.',
+    category:'Образование', createdAt:1798645614000, updatedAt:1798645614000 },
+  { id:'builtin-rzd-history', title:'История Российских железных дорог',
+    url:'https://llevashah2013-afk.github.io/rzd-history/',
+    desc:'Интерактивная энциклопедия российских железных дорог: 8 эпох истории, 19 серий локомотивов с фотографиями и характеристиками, 3D-витрина.',
+    category:'Образование', createdAt:1798724841000, updatedAt:1798724841000 },
+  { id:'builtin-levgpt', title:'LevGPT',
+    url:'https://llevashah2013-afk.github.io/LevGPT/',
+    desc:'Браузерная онлайн-игра: твой мир — твои правила. Стартовая версия с главным меню: игра, персонаж и настройки; игровой мир в разработке.',
+    category:'Игры', createdAt:1798266019000, updatedAt:1798266019000 }
+];
+/* Стартовые сайты добавляются, если их ещё нет. Удалённые владельцем
+   не возвращаются: их id запоминается в qwaak:builtinRemoved. */
+function ensureBuiltinSites(){
+  let removed = [];
+  try{ removed = JSON.parse(localStorage.getItem('qwaak:builtinRemoved')||'[]'); }catch(e){}
+  let changed = false;
+  for(const s of BUILTIN_SITES){
+    if(removed.includes(s.id)) continue;
+    if(!state.sites.some(x => (x.url||'').toLowerCase() === s.url.toLowerCase())){
+      state.sites.push({ ...s });
+      changed = true;
+    }
+  }
+  if(changed) saveState();
+}
 
 /* ================== УТИЛИТЫ ================== */
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
-const esc = s => String(s??'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s??'').replace(/[&<>\"/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,8);
 function normalizeUrl(raw){
   let v = (raw||'').trim();
@@ -121,7 +199,10 @@ document.addEventListener('click', e => {
   if(!btn) return;
   e.preventDefault();
   const name = btn.dataset.nav;
-  if(name === 'add' && editingId === null) preparePublish(null);
+  if(name === 'add'){
+    if(!ownerUnlocked()){ openOwnerGate(() => goTo('add')); return; }
+    if(editingId === null) preparePublish(null);
+  }
   goTo(name);
 });
 
@@ -145,8 +226,8 @@ function cardHTML(site){
     <div class="card-actions">
       <a class="open" href="${esc(site.url)}" target="_blank" rel="noopener noreferrer" title="Открыть сайт в новой вкладке">Открыть<svg viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg></a>
       <button class="mini-btn fav-btn ${fav?'fav-on':''}" data-act="fav" title="В избранное" aria-label="Добавить или убрать из избранного"><svg viewBox="0 0 24 24"><path d="M12 2.6l2.9 5.9 6.5.9-4.7 4.6 1.1 6.4L12 17.4l-5.8 3 1.1-6.4L2.6 9.4l6.5-.9z"/></svg></button>
-      <button class="mini-btn" data-act="edit" title="Редактировать" aria-label="Редактировать сайт"><svg viewBox="0 0 24 24"><path d="M17 3.5a2.1 2.1 0 0 1 3 3L8 18.6l-4 1 1-4z"/></svg></button>
-      <button class="mini-btn" data-act="del" title="Удалить" aria-label="Удалить сайт"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m3 0-1 13a2 2 0 0 1-2 1.9H10a2 2 0 0 1-2-1.9L7 7"/></svg></button>
+      ${ownerUnlocked() ? `<button class="mini-btn" data-act="edit" title="Редактировать" aria-label="Редактировать сайт"><svg viewBox="0 0 24 24"><path d="M17 3.5a2.1 2.1 0 0 1 3 3L8 18.6l-4 1 1-4z"/></svg></button>
+      <button class="mini-btn" data-act="del" title="Удалить" aria-label="Удалить сайт"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m3 0-1 13a2 2 0 0 1-2 1.9H10a2 2 0 0 1-2-1.9L7 7"/></svg></button>` : ''}
     </div>
   </article>`;
 }
@@ -249,8 +330,8 @@ function renderDetail(id){
     <div class="detail-actions">
       <a class="btn-primary" href="${esc(site.url)}" target="_blank" rel="noopener noreferrer">Открыть сайт<svg viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg></a>
       <button class="btn-ghost" data-act="fav"><svg viewBox="0 0 24 24"><path d="M12 2.6l2.9 5.9 6.5.9-4.7 4.6 1.1 6.4L12 17.4l-5.8 3 1.1-6.4L2.6 9.4l6.5-.9z"/></svg>${fav ? 'В избранном' : 'В избранное'}</button>
-      <button class="btn-secondary" data-act="edit">Редактировать</button>
-      <button class="btn-danger" data-act="del">Удалить</button>
+      ${ownerUnlocked() ? `<button class="btn-secondary" data-act="edit">Редактировать</button>
+      <button class="btn-danger" data-act="del">Удалить</button>` : ''}
     </div>
   </div>`;
 }
@@ -328,10 +409,22 @@ document.addEventListener('click', e => {
     if(i >= 0){ state.favorites.splice(i,1); toast('Убрано из избранного'); }
     else { state.favorites.push(site.id); toast('Добавлено в избранное'); }
     renderAll();
-  }else if(act === 'edit'){ preparePublish(site); goTo('add'); }
-  else if(act === 'del'){
-    askConfirm('Удалить сайт?', '«' + site.title + '» будет удалён из каталога. Действие нельзя отменить.', () => {
-      state.sites = state.sites.filter(s => s.id !== site.id);
+  }else if(act === 'edit'){
+    const run = () => { preparePublish(site); goTo('add'); };
+    if(ownerUnlocked()) run(); else openOwnerGate(run);
+  }else if(act === 'del'){
+    if(!ownerUnlocked()){ openOwnerGate(() => doDelete(site)); return; }
+    doDelete(site);
+  }
+});
+function doDelete(site){
+  askConfirm('Удалить сайт?', '«' + site.title + '» будет удалён из каталога. Действие нельзя отменить.', () => {
+    if(site.id.startsWith('builtin-')){
+      let rem = [];
+      try{ rem = JSON.parse(localStorage.getItem('qwaak:builtinRemoved')||'[]'); }catch(e){}
+      if(!rem.includes(site.id)){ rem.push(site.id); localStorage.setItem('qwaak:builtinRemoved', JSON.stringify(rem)); }
+    }
+    state.sites = state.sites.filter(s => s.id !== site.id);
       state.favorites = state.favorites.filter(id => id !== site.id);
       const wasDetail = detailId === site.id;
       if(wasDetail) detailId = null;
@@ -339,8 +432,7 @@ document.addEventListener('click', e => {
       if(cloudConnected()) scheduleSync();
       if(wasDetail) goTo('catalog');
     });
-  }
-});
+}
 
 /* ================== ПОДТВЕРЖДЕНИЕ УДАЛЕНИЯ ================== */
 let confirmCb = null;
@@ -413,12 +505,16 @@ $('#snowSwitch').addEventListener('click', () => { state.settings.snow = !state.
 $('#animSwitch').addEventListener('click', () => { state.settings.anims = !state.settings.anims; applySettings(); saveState(); });
 $('#themeLight').addEventListener('click', () => { state.settings.theme = 'light'; applySettings(); saveState(); });
 $('#themeDark').addEventListener('click', () => { state.settings.theme = 'dark'; applySettings(); saveState(); });
-$('#clearAllBtn').addEventListener('click', () => {
+function clearCatalog(){
   askConfirm('Очистить каталог?', 'Все добавленные сайты будут удалены и на этом устройстве, и в облаке. Действие нельзя отменить.', () => {
     state.sites = []; activeCat = ''; renderAll();
     if(cloudConnected()) scheduleSync();
     toast('Каталог очищен');
   });
+}
+$('#clearAllBtn').addEventListener('click', () => {
+  if(ownerUnlocked()) clearCatalog();
+  else openOwnerGate(clearCatalog);
 });
 $('#resetSettingsBtn').addEventListener('click', () => {
   state.settings = structuredClone(DEFAULTS.settings);
@@ -543,7 +639,9 @@ function hydrateIcons(){
 }
 
 /* ================== СТАРТ ================== */
+ensureBuiltinSites();
 applySettings();
 renderAll();
 updateCloudUI();
+updateOwnerUI();
 syncNow(true);
