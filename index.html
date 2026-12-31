@@ -119,7 +119,7 @@
       </form>
     </div>
     <div class="panel-block glass" style="margin-top:14px">
-      <div class="setting-row"><div class="s-info"><h4>Как это работает</h4><p>Сайт сохраняется в вашем браузере и в облачном хранилище. Настройки синхронизации — в разделе «Настройки».</p></div><button class="btn-secondary" data-nav="settings">Настроить</button></div>
+      <div class="setting-row"><div class="s-info"><h4>Как это работает</h4><p>Каталог открыт для просмотра всем. Публиковать и редактировать сайты может только владелец — при первом действии попросится код доступа.</p></div><button class="btn-secondary" data-nav="settings">Настроить</button></div>
     </div>
   </section>
 
@@ -166,6 +166,10 @@
       <div class="setting-row">
         <div class="s-info"><h4>Резервная копия</h4><p>Скопируйте весь каталог текстом или вставьте копию обратно, чтобы восстановить данные.</p></div>
         <button class="btn-secondary" id="dataOpen">Открыть</button>
+      </div>
+      <div class="setting-row">
+        <div class="s-info"><h4>Режим владельца</h4><p id="ownerState">Выключен — публикация и редактирование скрыты от посетителей</p></div>
+        <button class="btn-secondary" id="ownerLogout">Выйти</button>
       </div>
       <div class="setting-row">
         <div class="s-info"><h4>Тема оформления</h4><p>Светлая или тёмная</p></div>
@@ -221,6 +225,20 @@
     <div class="confirm-actions">
       <button class="btn-secondary" id="confirmNo">Отмена</button>
       <button class="btn-danger" id="confirmYes">Удалить</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ КОД ВЛАДЕЛЬЦА ============ -->
+<div class="overlay" id="ownerOverlay" aria-hidden="true">
+  <div class="modal glass" role="dialog" aria-modal="true">
+    <div class="modal-head"><div><h3>Режим владельца</h3><p>Публикация, редактирование и удаление доступны только создателю каталога. Введите код доступа.</p></div></div>
+    <div class="field" style="margin-bottom:0">
+      <input type="password" id="ownerPass" placeholder="код доступа" autocomplete="off">
+    </div>
+    <div class="confirm-actions">
+      <button class="btn-secondary" id="ownerCancel">Отмена</button>
+      <button class="btn-primary" id="ownerSubmit">Войти</button>
     </div>
   </div>
 </div>
